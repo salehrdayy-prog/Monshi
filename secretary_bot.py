@@ -1,12 +1,35 @@
+import re
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import Message
+
 from database import db_pool, get_setting
-from keyboards import secretary_menu
+from keyboards import secretary_menu, auto_reply_menu
 from config import settings
 
 bot = Bot(settings.secretary_bot_token)
-dp = Dispatcher()
+dp = Dispatcher(storage=MemoryStorage())
+
+
+class AutoReplyForm(StatesGroup):
+    waiting_for_trigger = State()
+    waiting_for_reply = State()
+
+
+def normalize_text(value: str) -> str:
+    """Normalize Persian/Arabic characters and whitespace for substring matching."""
+    value = value.casefold()
+    value = value.replace("ي", "ی").replace("ى", "ی").replace("ك", "ک")
+    value = value.replace("\u200c", " ").replace("\u200f", "").replace("\u200e", "")
+    value = re.sub(r"\s+", " ", value)
+    return value.strip()
+
+
+def is_owner(message: Message) -> bool:
+    return bool(message.from_user and message.from_user.id == settings.owner_telegram_id)
 
 
 async def save_user(message: Message) -> None:
@@ -25,10 +48,11 @@ async def save_user(message: Message) -> None:
 
 
 @dp.message(CommandStart())
-async def start(message: Message):
+async def start(message: Message, state: FSMContext):
+    await state.clear()
     await save_user(message)
     enabled = await get_setting("secretary_enabled", "true")
-    if enabled != "true" and message.from_user.id != settings.owner_telegram_id:
+    if enabled != "true" and not is_owner(message):
         await message.answer("منشی موقتاً توسط مدیر غیرفعال شده است.")
         return
     await message.answer(
@@ -45,9 +69,18 @@ async def help_command(message: Message):
         "/task متن کار\n"
         "/tasks نمایش کارها\n"
         "/done شماره کار\n"
-        "/notes نمایش یادداشت‌ها\n\n"
-        "برای یادآوری زمان‌دار، در نسخه بعدی قالب تاریخ و ساعت اضافه می‌شود."
+        "/notes نمایش یادداشت‌ها\n"
+        "/autoreplies مدیریت پاسخ‌های خودکار\n"
+        "/delreply شماره حذف پاسخ خودکار\n"
+        "/cancel لغو فرایند جاری"
     )
+
+
+@dp.message(Command("cancel"))
+async def cancel_form(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("عملیات لغو شد.", reply_markup=secretary_menu())
+
 
 @dp.message(Command("note"))
 async def add_note(message: Message):
@@ -113,6 +146,132 @@ async def finish_task(message: Message):
     await message.answer("وضعیت کار به انجام‌شده تغییر کرد." if result.endswith("1") else "این کار پیدا نشد.")
 
 
+async def show_auto_reply_menu(message: Message):
+    if not is_owner(message):
+        await message.answer("این بخش فقط برای مدیر ربات فعال است.")
+        return
+    await message.answer(
+        "مدیریت پاسخ‌های خودکار\n"
+        "در این بخش یک کلمه یا عبارت ثبت می‌کنی و پاسخ دلخواهت را تعیین می‌کنی. "
+        "هر پیام خصوصی که آن کلمه یا عبارت را در خودش داشته باشد، پاسخ ثبت‌شده را دریافت می‌کند.",
+        reply_markup=auto_reply_menu()
+    )
+
+
+@dp.message(F.text == "🤖 پاسخ‌های خودکار")
+async def auto_reply_button(message: Message):
+    await show_auto_reply_menu(message)
+
+
+@dp.message(Command("autoreplies"))
+async def auto_reply_command(message: Message):
+    await show_auto_reply_menu(message)
+
+
+@dp.message(F.text == "➕ افزودن پاسخ خودکار")
+async def begin_auto_reply(message: Message, state: FSMContext):
+    if not is_owner(message):
+        await message.answer("این بخش فقط برای مدیر ربات فعال است.")
+        return
+    await state.set_state(AutoReplyForm.waiting_for_trigger)
+    await message.answer(
+        "بخش اول — پیام کاربر\n"
+        "کلمه یا عبارتی را بنویس که اگر داخل پیام کاربر بود، پاسخ خودکار فعال شود.\n"
+        "مثال: سلام"
+    )
+
+
+@dp.message(AutoReplyForm.waiting_for_trigger, F.text)
+async def receive_trigger(message: Message, state: FSMContext):
+    if not is_owner(message):
+        await state.clear()
+        return
+    trigger = message.text.strip()
+    if not trigger or trigger.startswith("/"):
+        await message.answer("یک کلمه یا عبارت معتبر بنویس؛ برای لغو /cancel را بفرست.")
+        return
+    await state.update_data(trigger_text=trigger)
+    await state.set_state(AutoReplyForm.waiting_for_reply)
+    await message.answer(
+        "بخش دوم — جواب من\n"
+        "حالا پاسخی را بنویس که ربات باید برای آن پیام‌ها ارسال کند."
+    )
+
+
+@dp.message(AutoReplyForm.waiting_for_reply, F.text)
+async def receive_reply(message: Message, state: FSMContext):
+    if not is_owner(message):
+        await state.clear()
+        return
+    reply_text = message.text.strip()
+    if not reply_text or reply_text.startswith("/"):
+        await message.answer("متن پاسخ معتبر نیست؛ دوباره پاسخ را بنویس یا /cancel را بفرست.")
+        return
+    data = await state.get_data()
+    row = await db_pool().fetchrow(
+        """INSERT INTO auto_replies(owner_id, trigger_text, reply_text)
+           VALUES($1,$2,$3) RETURNING id""",
+        settings.owner_telegram_id, data["trigger_text"], reply_text
+    )
+    await state.clear()
+    await message.answer(
+        f"✅ پاسخ خودکار شماره {row['id']} ذخیره شد.\n"
+        f"پیام کاربر: {data['trigger_text']}\n"
+        f"جواب من: {reply_text}\n\n"
+        "از این به بعد وجود این عبارت در هر پیام خصوصی باعث ارسال پاسخ می‌شود.",
+        reply_markup=auto_reply_menu()
+    )
+
+
+@dp.message(F.text == "📃 فهرست پاسخ‌های خودکار")
+async def list_auto_replies_button(message: Message):
+    if not is_owner(message):
+        await message.answer("این بخش فقط برای مدیر ربات فعال است.")
+        return
+    rows = await db_pool().fetch(
+        """SELECT id, trigger_text, reply_text, is_enabled
+           FROM auto_replies WHERE owner_id=$1 ORDER BY id DESC LIMIT 50""",
+        settings.owner_telegram_id
+    )
+    if not rows:
+        await message.answer("هنوز پاسخی ثبت نکرده‌ای.", reply_markup=auto_reply_menu())
+        return
+    lines = ["فهرست پاسخ‌های خودکار:"]
+    for row in rows:
+        status = "فعال" if row["is_enabled"] else "غیرفعال"
+        lines.append(
+            f"\n#{row['id']} — {status}\n"
+            f"پیام کاربر: {row['trigger_text']}\n"
+            f"جواب من: {row['reply_text']}"
+        )
+    lines.append("\nبرای حذف یک مورد: /delreply شماره")
+    await message.answer("\n".join(lines), reply_markup=auto_reply_menu())
+
+
+@dp.message(Command("delreply"))
+async def delete_auto_reply(message: Message):
+    if not is_owner(message):
+        await message.answer("این دستور فقط برای مدیر ربات است.")
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("نمونه: /delreply 2")
+        return
+    result = await db_pool().execute(
+        "DELETE FROM auto_replies WHERE id=$1 AND owner_id=$2",
+        int(parts[1]), settings.owner_telegram_id
+    )
+    await message.answer(
+        "پاسخ خودکار حذف شد." if result.endswith("1") else "چنین پاسخی پیدا نشد."
+    )
+
+
+@dp.message(F.text == "🔙 بازگشت به منوی اصلی")
+async def back_to_main(message: Message, state: FSMContext):
+    await state.clear()
+    await message.answer("به منوی اصلی برگشتی.", reply_markup=secretary_menu())
+
+
 @dp.message(F.text == "📝 یادداشت جدید")
 async def note_hint(message: Message):
     await message.answer("برای ثبت یادداشت بنویس:\n/note متن یادداشت")
@@ -144,14 +303,35 @@ async def help_button(message: Message):
 
 
 @dp.message()
-async def fallback(message: Message):
-    if not message.from_user:
+async def fallback(message: Message, state: FSMContext):
+    if not message.from_user or not message.text:
+        return
+    current_state = await state.get_state()
+    if current_state:
         return
     await save_user(message)
     enabled = await get_setting("secretary_enabled", "true")
-    if enabled != "true" and message.from_user.id != settings.owner_telegram_id:
+    if enabled != "true" and not is_owner(message):
         await message.answer("منشی موقتاً غیرفعال است.")
         return
+
+    # Auto-replies are intended for private chats, not groups.
+    if message.chat.type == "private" and not is_owner(message):
+        auto_enabled = await get_setting("auto_reply_enabled", "true")
+        if auto_enabled == "true":
+            rows = await db_pool().fetch(
+                """SELECT trigger_text, reply_text FROM auto_replies
+                   WHERE owner_id=$1 AND is_enabled=TRUE
+                   ORDER BY LENGTH(trigger_text) DESC, id ASC""",
+                settings.owner_telegram_id
+            )
+            incoming = normalize_text(message.text)
+            for row in rows:
+                trigger = normalize_text(row["trigger_text"])
+                if trigger and trigger in incoming:
+                    await message.answer(row["reply_text"])
+                    return
+
     await message.answer("پیامت دریافت شد. برای دیدن امکانات، /help را بزن.")
 
 
