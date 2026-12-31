@@ -58,6 +58,26 @@ async def connect_db() -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_auto_replies_owner
             ON auto_replies(owner_id, is_enabled);
+        CREATE TABLE IF NOT EXISTS auto_reply_steps (
+            id BIGSERIAL PRIMARY KEY,
+            rule_id BIGINT NOT NULL REFERENCES auto_replies(id) ON DELETE CASCADE,
+            step_order INTEGER NOT NULL,
+            trigger_text TEXT NOT NULL,
+            reply_text TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            UNIQUE(rule_id, step_order)
+        );
+        CREATE TABLE IF NOT EXISTS business_reply_sessions (
+            business_connection_id TEXT NOT NULL,
+            chat_id BIGINT NOT NULL,
+            rule_id BIGINT NOT NULL REFERENCES auto_replies(id) ON DELETE CASCADE,
+            next_step_order INTEGER NOT NULL,
+            expected_message_id BIGINT NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY (business_connection_id, chat_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_auto_reply_steps_rule
+            ON auto_reply_steps(rule_id, step_order);
         INSERT INTO settings(key, value) VALUES ('secretary_enabled', 'true')
         ON CONFLICT (key) DO NOTHING;
         INSERT INTO settings(key, value) VALUES ('auto_reply_enabled', 'true')
