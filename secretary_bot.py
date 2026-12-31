@@ -335,5 +335,43 @@ async def fallback(message: Message, state: FSMContext):
     await message.answer("پیامت دریافت شد. برای دیدن امکانات، /help را بزن.")
 
 
+@dp.business_message(F.text)
+async def business_auto_reply(message: Message):
+    """Handle text messages received through the connected Telegram Business account."""
+    if message.chat.type != "private":
+        return
+    if not message.from_user or message.from_user.id == settings.owner_telegram_id:
+        return
+    connection_id = message.business_connection_id
+    if not connection_id:
+        return
+
+    enabled = await get_setting("secretary_enabled", "true")
+    if enabled != "true":
+        return
+
+    auto_enabled = await get_setting("auto_reply_enabled", "true")
+    if auto_enabled != "true":
+        return
+
+    await save_user(message)
+    rows = await db_pool().fetch(
+        """SELECT id, trigger_text, reply_text FROM auto_replies
+           WHERE owner_id=$1 AND is_enabled=TRUE
+           ORDER BY LENGTH(trigger_text) DESC, id ASC""",
+        settings.owner_telegram_id
+    )
+    incoming = normalize_text(message.text or "")
+    for row in rows:
+        trigger = normalize_text(row["trigger_text"])
+        if trigger and trigger in incoming:
+            await bot.send_message(
+                chat_id=message.chat.id,
+                text=row["reply_text"],
+                business_connection_id=connection_id,
+            )
+            return
+
+
 async def run_secretary():
     await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
