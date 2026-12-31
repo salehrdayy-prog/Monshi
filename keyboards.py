@@ -4,9 +4,7 @@ from aiogram.types import ReplyKeyboardMarkup, KeyboardButton
 def secretary_menu() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text="📝 یادداشت جدید"), KeyboardButton(text="📋 یادداشت‌ها")],
-            [KeyboardButton(text="➕ کار جدید"), KeyboardButton(text="✅ کارهای من")],
-            [KeyboardButton(text="🔔 یادآوری‌ها"), KeyboardButton(text="🤖 پاسخ‌های خودکار")],
+            [KeyboardButton(text="🤖 پاسخ‌های خودکار")],
             [KeyboardButton(text="⚙️ راهنما")],
         ],
         resize_keyboard=True,
