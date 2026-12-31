@@ -48,9 +48,19 @@ async def connect_db() -> None:
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS auto_replies (
+            id BIGSERIAL PRIMARY KEY,
+            owner_id BIGINT NOT NULL,
+            trigger_text TEXT NOT NULL,
+            reply_text TEXT NOT NULL,
+            is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS idx_auto_replies_owner
+            ON auto_replies(owner_id, is_enabled);
         INSERT INTO settings(key, value) VALUES ('secretary_enabled', 'true')
         ON CONFLICT (key) DO NOTHING;
-        INSERT INTO settings(key, value) VALUES ('auto_reply_enabled', 'false')
+        INSERT INTO settings(key, value) VALUES ('auto_reply_enabled', 'true')
         ON CONFLICT (key) DO NOTHING;
         """)
 
