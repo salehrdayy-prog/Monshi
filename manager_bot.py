@@ -44,9 +44,9 @@ async def status(message: Message):
         settings.owner_telegram_id
     )
     await message.answer(
-        f"وضعیت منشی: {'فعال' if enabled == 'true' else 'غیرفعال'}\\n"
-        f"کاربران ثبت‌شده: {users}\\n"
-        f"قوانین پاسخ خودکار: {rules}\\n"
+        f"وضعیت منشی: {'فعال' if enabled == 'true' else 'غیرفعال'}\n"
+        f"کاربران ثبت‌شده: {users}\n"
+        f"قوانین پاسخ خودکار: {rules}\n"
         f"مراحل زنجیره پاسخ: {steps}"
     )
 
