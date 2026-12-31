@@ -4,7 +4,7 @@ import re
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
@@ -46,7 +46,7 @@ async def bold_business_message(message: Message) -> None:
         await bot.edit_message_text(chat_id=message.chat.id, message_id=message.message_id,
                                     business_connection_id=message.business_connection_id,
                                     text=f"<b>{html.escape(message.text)}</b>", parse_mode="HTML")
-    except TelegramBadRequest as exc:
+    except TelegramAPIError as exc:
         logging.warning("Could not bold Business message chat_id=%s message_id=%s: %s", message.chat.id, message.message_id, exc)
 
 def is_owner(message: Message) -> bool:
