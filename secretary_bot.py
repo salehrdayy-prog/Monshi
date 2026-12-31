@@ -1,4 +1,5 @@
 import re
+
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
@@ -6,9 +7,9 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import Message
 
-from database import db_pool, get_setting
-from keyboards import secretary_menu, auto_reply_menu
 from config import settings
+from database import db_pool, get_setting
+from keyboards import auto_reply_menu, secretary_menu
 
 bot = Bot(settings.secretary_bot_token)
 dp = Dispatcher(storage=MemoryStorage())
@@ -17,10 +18,11 @@ dp = Dispatcher(storage=MemoryStorage())
 class AutoReplyForm(StatesGroup):
     waiting_for_trigger = State()
     waiting_for_reply = State()
+    waiting_for_next_trigger = State()
+    waiting_for_next_reply = State()
 
 
 def normalize_text(value: str) -> str:
-    """Normalize Persian/Arabic characters and whitespace for substring matching."""
     value = value.casefold()
     value = value.replace("ي", "ی").replace("ى", "ی").replace("ك", "ک")
     value = value.replace("\u200c", " ").replace("\u200f", "").replace("\u200e", "")
@@ -47,6 +49,14 @@ async def save_user(message: Message) -> None:
     )
 
 
+async def send_business_reply(message: Message, text: str) -> Message:
+    return await bot.send_message(
+        chat_id=message.chat.id,
+        text=text,
+        business_connection_id=message.business_connection_id,
+    )
+
+
 @dp.message(CommandStart())
 async def start(message: Message, state: FSMContext):
     await state.clear()
@@ -65,9 +75,10 @@ async def start(message: Message, state: FSMContext):
 async def help_command(message: Message):
     await message.answer(
         "دستورها:\n"
-        "/autoreplies مدیریت پاسخ‌های خودکار\n"
+        "/autoreplies مدیریت پاسخ‌های خودکار و زنجیره گفتگو\n"
         "/delreply شماره حذف پاسخ خودکار\n"
-        "/cancel لغو فرایند جاری"
+        "/cancel لغو فرایند جاری\n"
+        "/finish پایان ساخت زنجیره پاسخ"
     )
 
 
@@ -82,9 +93,9 @@ async def show_auto_reply_menu(message: Message):
         await message.answer("این بخش فقط برای مدیر ربات فعال است.")
         return
     await message.answer(
-        "مدیریت پاسخ‌های خودکار\n"
-        "در این بخش یک کلمه یا عبارت ثبت می‌کنی و پاسخ دلخواهت را تعیین می‌کنی. "
-        "هر پیام خصوصی که آن کلمه یا عبارت را در خودش داشته باشد، پاسخ ثبت‌شده را دریافت می‌کند.",
+        "مدیریت پاسخ‌های خودکار و زنجیره گفتگو\n"
+        "هر مرحله بعدی فقط وقتی اجرا می‌شود که مخاطب مستقیماً به پیام قبلی منشی پاسخ بدهد "
+        "و متن پاسخ او با عبارت تعریف‌شده مطابقت داشته باشد.",
         reply_markup=auto_reply_menu()
     )
 
@@ -104,10 +115,11 @@ async def begin_auto_reply(message: Message, state: FSMContext):
     if not is_owner(message):
         await message.answer("این بخش فقط برای مدیر ربات فعال است.")
         return
+    await state.clear()
     await state.set_state(AutoReplyForm.waiting_for_trigger)
     await message.answer(
-        "بخش اول — پیام کاربر\n"
-        "کلمه یا عبارتی را بنویس که اگر داخل پیام کاربر بود، پاسخ خودکار فعال شود.\n"
+        "مرحله اول — پیام کاربر\n"
+        "عبارت یا کلمه‌ای را بنویس که با وجود آن در پیام خصوصی، پاسخ خودکار شروع شود.\n"
         "مثال: سلام"
     )
 
@@ -119,14 +131,11 @@ async def receive_trigger(message: Message, state: FSMContext):
         return
     trigger = message.text.strip()
     if not trigger or trigger.startswith("/"):
-        await message.answer("یک کلمه یا عبارت معتبر بنویس؛ برای لغو /cancel را بفرست.")
+        await message.answer("یک عبارت معتبر بنویس؛ برای لغو /cancel را بفرست.")
         return
     await state.update_data(trigger_text=trigger)
     await state.set_state(AutoReplyForm.waiting_for_reply)
-    await message.answer(
-        "بخش دوم — جواب من\n"
-        "حالا پاسخی را بنویس که ربات باید برای آن پیام‌ها ارسال کند."
-    )
+    await message.answer("مرحله اول — جواب من\nحالا پاسخ منشی را بنویس.")
 
 
 @dp.message(AutoReplyForm.waiting_for_reply, F.text)
@@ -136,7 +145,7 @@ async def receive_reply(message: Message, state: FSMContext):
         return
     reply_text = message.text.strip()
     if not reply_text or reply_text.startswith("/"):
-        await message.answer("متن پاسخ معتبر نیست؛ دوباره پاسخ را بنویس یا /cancel را بفرست.")
+        await message.answer("متن پاسخ معتبر نیست؛ دوباره بنویس یا /cancel را بفرست.")
         return
     data = await state.get_data()
     row = await db_pool().fetchrow(
@@ -144,13 +153,65 @@ async def receive_reply(message: Message, state: FSMContext):
            VALUES($1,$2,$3) RETURNING id""",
         settings.owner_telegram_id, data["trigger_text"], reply_text
     )
-    await state.clear()
+    await state.update_data(rule_id=row["id"], next_step_order=1)
+    await state.set_state(AutoReplyForm.waiting_for_next_trigger)
     await message.answer(
-        f"✅ پاسخ خودکار شماره {row['id']} ذخیره شد.\n"
-        f"پیام کاربر: {data['trigger_text']}\n"
-        f"جواب من: {reply_text}\n\n"
-        "از این به بعد وجود این عبارت در هر پیام خصوصی باعث ارسال پاسخ می‌شود.",
-        reply_markup=auto_reply_menu()
+        f"✅ قانون شماره {row['id']} ذخیره شد.\n"
+        f"پیام کاربر: {data['trigger_text']}\nجواب من: {reply_text}\n\n"
+        "حالا عبارت پاسخ مخاطب به همین پیام منشی را وارد کن تا مرحله بعد ساخته شود.\n"
+        "مثال: آره\n\n"
+        "اگر مرحله دیگری نمی‌خواهی، /finish را بفرست."
+    )
+
+
+@dp.message(AutoReplyForm.waiting_for_next_trigger, F.text)
+async def receive_next_trigger(message: Message, state: FSMContext):
+    if not is_owner(message):
+        await state.clear()
+        return
+    trigger = message.text.strip()
+    if trigger == "/finish":
+        data = await state.get_data()
+        await state.clear()
+        await message.answer(
+            f"✅ ساخت زنجیره قانون شماره {data['rule_id']} تمام شد.",
+            reply_markup=auto_reply_menu()
+        )
+        return
+    if not trigger or trigger.startswith("/"):
+        await message.answer("عبارت مرحله بعد را بنویس یا برای پایان /finish را بفرست.")
+        return
+    await state.update_data(step_trigger=trigger)
+    await state.set_state(AutoReplyForm.waiting_for_next_reply)
+    await message.answer(
+        f"عبارت پاسخ مخاطب: {trigger}\n"
+        "حالا بنویس منشی در جواب آن چه پیامی ارسال کند."
+    )
+
+
+@dp.message(AutoReplyForm.waiting_for_next_reply, F.text)
+async def receive_next_reply(message: Message, state: FSMContext):
+    if not is_owner(message):
+        await state.clear()
+        return
+    reply_text = message.text.strip()
+    if not reply_text or reply_text.startswith("/"):
+        await message.answer("متن پاسخ معتبر نیست؛ دوباره بنویس یا /cancel را بفرست.")
+        return
+    data = await state.get_data()
+    await db_pool().execute(
+        """INSERT INTO auto_reply_steps(rule_id, step_order, trigger_text, reply_text)
+           VALUES($1,$2,$3,$4)""",
+        data["rule_id"], data["next_step_order"], data["step_trigger"], reply_text
+    )
+    next_order = data["next_step_order"] + 1
+    await state.update_data(next_step_order=next_order)
+    await state.set_state(AutoReplyForm.waiting_for_next_trigger)
+    await message.answer(
+        f"✅ مرحله {next_order} ذخیره شد.\n"
+        f"اگر مخاطب در پاسخ مستقیم به پیام منشی گفت «{data['step_trigger']}»، "
+        f"منشی می‌گوید: «{reply_text}».\n\n"
+        "برای افزودن مرحله بعد، عبارت بعدی مخاطب را بنویس؛ برای پایان /finish را بفرست."
     )
 
 
@@ -165,17 +226,25 @@ async def list_auto_replies_button(message: Message):
         settings.owner_telegram_id
     )
     if not rows:
-        await message.answer("هنوز پاسخی ثبت نکرده‌ای.", reply_markup=auto_reply_menu())
+        await message.answer("هنوز قانونی ثبت نکرده‌ای.", reply_markup=auto_reply_menu())
         return
     lines = ["فهرست پاسخ‌های خودکار:"]
     for row in rows:
-        status = "فعال" if row["is_enabled"] else "غیرفعال"
         lines.append(
-            f"\n#{row['id']} — {status}\n"
-            f"پیام کاربر: {row['trigger_text']}\n"
-            f"جواب من: {row['reply_text']}"
+            f"\n#{row['id']} — {'فعال' if row['is_enabled'] else 'غیرفعال'}\n"
+            f"اگر پیام شامل «{row['trigger_text']}» بود:\nمنشی: {row['reply_text']}"
         )
-    lines.append("\nبرای حذف یک مورد: /delreply شماره")
+        steps = await db_pool().fetch(
+            """SELECT step_order, trigger_text, reply_text
+               FROM auto_reply_steps WHERE rule_id=$1 ORDER BY step_order""",
+            row["id"]
+        )
+        for step in steps:
+            lines.append(
+                f"\n  مرحله {step['step_order']}: اگر مخاطب در پاسخ مستقیم گفت "
+                f"«{step['trigger_text']}» → منشی: {step['reply_text']}"
+            )
+    lines.append("\nبرای حذف یک قانون کامل: /delreply شماره")
     await message.answer("\n".join(lines), reply_markup=auto_reply_menu())
 
 
@@ -193,7 +262,8 @@ async def delete_auto_reply(message: Message):
         int(parts[1]), settings.owner_telegram_id
     )
     await message.answer(
-        "پاسخ خودکار حذف شد." if result.endswith("1") else "چنین پاسخی پیدا نشد."
+        "قانون و تمام مراحل زنجیره آن حذف شد."
+        if result.endswith("1") else "چنین قانونی پیدا نشد."
     )
 
 
@@ -212,16 +282,13 @@ async def help_button(message: Message):
 async def fallback(message: Message, state: FSMContext):
     if not message.from_user or not message.text:
         return
-    current_state = await state.get_state()
-    if current_state:
+    if await state.get_state():
         return
     await save_user(message)
     enabled = await get_setting("secretary_enabled", "true")
     if enabled != "true" and not is_owner(message):
         await message.answer("منشی موقتاً غیرفعال است.")
         return
-
-    # Auto-replies are intended for private chats, not groups.
     if message.chat.type == "private" and not is_owner(message):
         auto_enabled = await get_setting("auto_reply_enabled", "true")
         if auto_enabled == "true":
@@ -237,13 +304,11 @@ async def fallback(message: Message, state: FSMContext):
                 if trigger and trigger in incoming:
                     await message.answer(row["reply_text"])
                     return
-
     await message.answer("پیامت دریافت شد. برای دیدن امکانات، /help را بزن.")
 
 
 @dp.business_message(F.text)
 async def business_auto_reply(message: Message):
-    """Handle text messages received through the connected Telegram Business account."""
     if message.chat.type != "private":
         return
     if not message.from_user or message.from_user.id == settings.owner_telegram_id:
@@ -251,31 +316,87 @@ async def business_auto_reply(message: Message):
     connection_id = message.business_connection_id
     if not connection_id:
         return
-
-    enabled = await get_setting("secretary_enabled", "true")
-    if enabled != "true":
+    if await get_setting("secretary_enabled", "true") != "true":
         return
-
-    auto_enabled = await get_setting("auto_reply_enabled", "true")
-    if auto_enabled != "true":
+    if await get_setting("auto_reply_enabled", "true") != "true":
         return
 
     await save_user(message)
+    incoming = normalize_text(message.text or "")
+
+    session = await db_pool().fetchrow(
+        """SELECT rule_id, next_step_order, expected_message_id
+           FROM business_reply_sessions
+           WHERE business_connection_id=$1 AND chat_id=$2""",
+        connection_id, message.chat.id
+    )
+    if session and message.reply_to_message:
+        if message.reply_to_message.message_id == session["expected_message_id"]:
+            step = await db_pool().fetchrow(
+                """SELECT trigger_text, reply_text FROM auto_reply_steps
+                   WHERE rule_id=$1 AND step_order=$2""",
+                session["rule_id"], session["next_step_order"]
+            )
+            if step and normalize_text(step["trigger_text"]) in incoming:
+                sent = await send_business_reply(message, step["reply_text"])
+                next_order = session["next_step_order"] + 1
+                has_next = await db_pool().fetchval(
+                    "SELECT EXISTS(SELECT 1 FROM auto_reply_steps WHERE rule_id=$1 AND step_order=$2)",
+                    session["rule_id"], next_order
+                )
+                if has_next:
+                    await db_pool().execute(
+                        """UPDATE business_reply_sessions
+                           SET next_step_order=$1, expected_message_id=$2, updated_at=NOW()
+                           WHERE business_connection_id=$3 AND chat_id=$4""",
+                        next_order, sent.message_id, connection_id, message.chat.id
+                    )
+                else:
+                    await db_pool().execute(
+                        """DELETE FROM business_reply_sessions
+                           WHERE business_connection_id=$1 AND chat_id=$2""",
+                        connection_id, message.chat.id
+                    )
+                return
+            await db_pool().execute(
+                """DELETE FROM business_reply_sessions
+                   WHERE business_connection_id=$1 AND chat_id=$2""",
+                connection_id, message.chat.id
+            )
+
     rows = await db_pool().fetch(
         """SELECT id, trigger_text, reply_text FROM auto_replies
            WHERE owner_id=$1 AND is_enabled=TRUE
            ORDER BY LENGTH(trigger_text) DESC, id ASC""",
         settings.owner_telegram_id
     )
-    incoming = normalize_text(message.text or "")
     for row in rows:
         trigger = normalize_text(row["trigger_text"])
         if trigger and trigger in incoming:
-            await bot.send_message(
-                chat_id=message.chat.id,
-                text=row["reply_text"],
-                business_connection_id=connection_id,
+            sent = await send_business_reply(message, row["reply_text"])
+            has_steps = await db_pool().fetchval(
+                "SELECT EXISTS(SELECT 1 FROM auto_reply_steps WHERE rule_id=$1 AND step_order=1)",
+                row["id"]
             )
+            if has_steps:
+                await db_pool().execute(
+                    """INSERT INTO business_reply_sessions(
+                           business_connection_id, chat_id, rule_id,
+                           next_step_order, expected_message_id, updated_at
+                       ) VALUES($1,$2,$3,1,$4,NOW())
+                       ON CONFLICT(business_connection_id, chat_id) DO UPDATE SET
+                           rule_id=EXCLUDED.rule_id,
+                           next_step_order=EXCLUDED.next_step_order,
+                           expected_message_id=EXCLUDED.expected_message_id,
+                           updated_at=NOW()""",
+                    connection_id, message.chat.id, row["id"], sent.message_id
+                )
+            else:
+                await db_pool().execute(
+                    """DELETE FROM business_reply_sessions
+                       WHERE business_connection_id=$1 AND chat_id=$2""",
+                    connection_id, message.chat.id
+                )
             return
 
 
