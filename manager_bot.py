@@ -34,11 +34,20 @@ async def status(message: Message):
         return
     enabled = await get_setting("secretary_enabled", "true")
     users = await db_pool().fetchval("SELECT COUNT(*) FROM users")
-    tasks = await db_pool().fetchval("SELECT COUNT(*) FROM tasks")
-    notes = await db_pool().fetchval("SELECT COUNT(*) FROM notes")
+    rules = await db_pool().fetchval(
+        "SELECT COUNT(*) FROM auto_replies WHERE owner_id=$1",
+        settings.owner_telegram_id
+    )
+    steps = await db_pool().fetchval(
+        """SELECT COUNT(*) FROM auto_reply_steps s
+           JOIN auto_replies r ON r.id=s.rule_id WHERE r.owner_id=$1""",
+        settings.owner_telegram_id
+    )
     await message.answer(
-        f"وضعیت منشی: {'فعال' if enabled == 'true' else 'غیرفعال'}\n"
-        f"کاربران ثبت‌شده: {users}\nکارها: {tasks}\nیادداشت‌ها: {notes}"
+        f"وضعیت منشی: {'فعال' if enabled == 'true' else 'غیرفعال'}\\n"
+        f"کاربران ثبت‌شده: {users}\\n"
+        f"قوانین پاسخ خودکار: {rules}\\n"
+        f"مراحل زنجیره پاسخ: {steps}"
     )
 
 
