@@ -62,6 +62,7 @@ async def connect_db() -> None:
         ON CONFLICT (key) DO NOTHING;
         INSERT INTO settings(key, value) VALUES ('auto_reply_enabled', 'true')
         ON CONFLICT (key) DO NOTHING;
+        UPDATE settings SET value='true' WHERE key='auto_reply_enabled';
         """)
 
 
