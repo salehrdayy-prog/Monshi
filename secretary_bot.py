@@ -65,11 +65,6 @@ async def start(message: Message, state: FSMContext):
 async def help_command(message: Message):
     await message.answer(
         "دستورها:\n"
-        "/note متن یادداشت\n"
-        "/task متن کار\n"
-        "/tasks نمایش کارها\n"
-        "/done شماره کار\n"
-        "/notes نمایش یادداشت‌ها\n"
         "/autoreplies مدیریت پاسخ‌های خودکار\n"
         "/delreply شماره حذف پاسخ خودکار\n"
         "/cancel لغو فرایند جاری"
@@ -80,70 +75,6 @@ async def help_command(message: Message):
 async def cancel_form(message: Message, state: FSMContext):
     await state.clear()
     await message.answer("عملیات لغو شد.", reply_markup=secretary_menu())
-
-
-@dp.message(Command("note"))
-async def add_note(message: Message):
-    await save_user(message)
-    body = (message.text or "").partition(" ")[2].strip()
-    if not body:
-        await message.answer("نمونه: /note تماس با مدرسه")
-        return
-    await db_pool().execute("INSERT INTO notes(owner_id,body) VALUES($1,$2)", message.from_user.id, body)
-    await message.answer("یادداشت ذخیره شد. 📝")
-
-
-@dp.message(Command("notes"))
-async def list_notes(message: Message):
-    rows = await db_pool().fetch(
-        "SELECT id,body,created_at FROM notes WHERE owner_id=$1 ORDER BY id DESC LIMIT 20",
-        message.from_user.id
-    )
-    if not rows:
-        await message.answer("هنوز یادداشتی ثبت نکرده‌ای.")
-        return
-    await message.answer("\n".join(f"#{r['id']} — {r['body']}" for r in rows))
-
-
-@dp.message(Command("task"))
-async def add_task(message: Message):
-    await save_user(message)
-    body = (message.text or "").partition(" ")[2].strip()
-    if not body:
-        await message.answer("نمونه: /task آماده‌کردن گزارش")
-        return
-    row = await db_pool().fetchrow(
-        "INSERT INTO tasks(owner_id,body) VALUES($1,$2) RETURNING id",
-        message.from_user.id, body
-    )
-    await message.answer(f"کار شماره {row['id']} ثبت شد. ✅")
-
-
-@dp.message(Command("tasks"))
-async def list_tasks(message: Message):
-    rows = await db_pool().fetch(
-        "SELECT id,body,is_done FROM tasks WHERE owner_id=$1 ORDER BY id DESC LIMIT 30",
-        message.from_user.id
-    )
-    if not rows:
-        await message.answer("کاری ثبت نشده است.")
-        return
-    await message.answer("\n".join(
-        f"{'✅' if r['is_done'] else '⬜'} #{r['id']} — {r['body']}" for r in rows
-    ))
-
-
-@dp.message(Command("done"))
-async def finish_task(message: Message):
-    parts = (message.text or "").split(maxsplit=1)
-    if len(parts) != 2 or not parts[1].isdigit():
-        await message.answer("نمونه: /done 3")
-        return
-    result = await db_pool().execute(
-        "UPDATE tasks SET is_done=TRUE WHERE id=$1 AND owner_id=$2",
-        int(parts[1]), message.from_user.id
-    )
-    await message.answer("وضعیت کار به انجام‌شده تغییر کرد." if result.endswith("1") else "این کار پیدا نشد.")
 
 
 async def show_auto_reply_menu(message: Message):
@@ -270,31 +201,6 @@ async def delete_auto_reply(message: Message):
 async def back_to_main(message: Message, state: FSMContext):
     await state.clear()
     await message.answer("به منوی اصلی برگشتی.", reply_markup=secretary_menu())
-
-
-@dp.message(F.text == "📝 یادداشت جدید")
-async def note_hint(message: Message):
-    await message.answer("برای ثبت یادداشت بنویس:\n/note متن یادداشت")
-
-
-@dp.message(F.text == "📋 یادداشت‌ها")
-async def notes_button(message: Message):
-    await list_notes(message)
-
-
-@dp.message(F.text == "➕ کار جدید")
-async def task_hint(message: Message):
-    await message.answer("برای ثبت کار بنویس:\n/task متن کار")
-
-
-@dp.message(F.text == "✅ کارهای من")
-async def tasks_button(message: Message):
-    await list_tasks(message)
-
-
-@dp.message(F.text == "🔔 یادآوری‌ها")
-async def reminders_button(message: Message):
-    await message.answer("بخش یادآوری زمان‌دار در مرحله بعدی به این منو متصل می‌شود.")
 
 
 @dp.message(F.text == "⚙️ راهنما")
